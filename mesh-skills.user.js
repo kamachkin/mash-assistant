@@ -39,11 +39,14 @@
  * ЭТО ЕДИНСТВЕННЫЙ ФАЙЛ, КОТОРЫЙ НУЖНО ПРАВИТЬ. После правки выполните
  * `node build.js`, чтобы обновить встроенную копию в папке extension/,
  * или залейте файл на GitHub и нажмите «Проверить обновление» в окне расширения.
+ *
+ * Версия: 1.17. Актуальная ссылка (её и раздаёт расширение по умолчанию):
+ * https://raw.githubusercontent.com/kamachkin/mash-assistant/refs/heads/main/mesh-skills.user.js
  */
 (() => {
   'use strict';
 
-  const VERSION = '1.16';
+  const VERSION = '1.17';
 
   /**
    * Настройки от расширения: { count: boolean, assess: boolean }.
@@ -72,6 +75,9 @@
   }
 
   document.documentElement.setAttribute('data-mesh-skills-version', VERSION);
+  console.info(
+    '«Помощник МЭШ» v' + VERSION + ' · ' + (location.origin + location.pathname)
+  );
 
   const ANSWERS = ['Почти никогда', 'Редко', 'Часто', 'Почти всегда', 'Затрудняюсь ответить'];
   const DEFAULTS = {
@@ -3170,7 +3176,10 @@
       '.t{height:28px;min-width:28px;padding:0 9px;border-radius:999px;border:1px solid #cbd5e1;' +
       'background:rgba(255,255,255,.94);color:#475569;font:600 11px/1 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;' +
       'box-shadow:0 4px 14px rgba(15,23,42,.18);cursor:pointer;display:flex;align-items:center;justify-content:center;}' +
-      '.t:hover{background:#fff;border-color:#94a3b8;color:#0f172a;}';
+      '.t:hover{background:#fff;border-color:#94a3b8;color:#0f172a;}' +
+      '.v{font:600 10px/1 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#475569;' +
+      'background:rgba(255,255,255,.92);border:1px solid #e2e8f0;border-radius:999px;padding:3px 8px;' +
+      'box-shadow:0 2px 8px rgba(15,23,42,.12);user-select:none;}';
     root.appendChild(style);
 
     const actions = document.createElement('div');
@@ -3203,6 +3212,12 @@
     btn2.appendChild(el('span', '', '«Не задано» на период'));
     actions.appendChild(btn2);
     btn2.addEventListener('click', () => ensureScheduleThenNoHomework());
+
+    // Версия скрипта на виду: сразу понятно, что загрузилось с GitHub.
+    const verLabel = el('div', '', 'v' + VERSION);
+    verLabel.className = 'v';
+    verLabel.title = 'Помощник МЭШ: скрипт v' + VERSION + ' (GitHub → кэш → встроенная копия)';
+    actions.appendChild(verLabel);
 
     const renderLauncher = () => {
       actions.style.display = collapsed ? 'none' : 'flex';
