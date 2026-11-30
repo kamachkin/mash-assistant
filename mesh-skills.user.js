@@ -2,16 +2,17 @@
  * «Помощник МЭШ» — основной скрипт расширения (school.mos.ru).
  *
  * Скрипт загружается расширением (GitHub → кэш → встроенная копия) и внедряется
- * в страницу МЭШ. Функции включаются и выключаются в окне расширения на панели
- * браузера; те же кнопки висят в правом нижнем углу страницы.
+ * в страницу МЭШ. Всё управление — на самой странице: в правом нижнем углу
+ * маленькая кнопка «МЭШ». Она раскрывает панель с действиями и переключателями.
+ * В окне расширения осталась только проверка обновления.
  *
  * Запуск:
- *   1. Откройте любую страницу МЭШ и нажмите значок расширения.
- *   2. Нажмите кнопку «Оценка учебных умений» (в окне или в углу страницы).
- *   3. В окне отметьте классы, выберите ответ и нажмите «Оценить и сохранить».
- *   4. Результат по каждому ученику останется на экране; его можно закрыть.
+ *   1. Откройте любую страницу МЭШ.
+ *   2. Нажмите «МЭШ» в правом нижнем углу.
+ *   3. Нажмите «Оценка учебных умений».
+ *   4. В окне отметьте классы, выберите ответ и нажмите «Оценить и сохранить».
  *
- * Кнопки работают с любой страницы МЭШ: если открыт не журнал, скрипт сам
+ * Действия работают с любой страницы МЭШ: если открыт не журнал, скрипт сам
  * переходит в журнал (последний открытый класс) и продолжает оценку там;
  * «Не задано» на период так же сам открывает страницу расписания.
  *
@@ -22,9 +23,9 @@
  *   • жёлтый  — отмечено «Без домашнего задания» на странице урока;
  *   • красный — ничего не отмечено.
  *
- * «Не задано» на период: в окне расширения (или кнопкой в углу страницы) можно
- * выбрать диапазон дат — все уроки в нём получат отметку «Без домашнего задания».
- * Прошедшие дни, уроки с уже заданной домашкой и уже отмеченные дни пропускаются.
+ * «Не задано» на период: в панели «МЭШ» можно выбрать диапазон дат — все уроки
+ * в нём получат отметку «Без домашнего задания». Прошедшие дни, уроки с уже
+ * заданной домашкой и уже отмеченные дни пропускаются.
  *
  * Повторной оценки не будет:
  *   • ученик, у которого оценка уже стоит, пропускается (overwrite: false);
@@ -40,18 +41,17 @@
  * `node build.js`, чтобы обновить встроенную копию в папке extension/,
  * или залейте файл на GitHub и нажмите «Проверить обновление» в окне расширения.
  *
- * Версия: 1.17. Актуальная ссылка (её и раздаёт расширение по умолчанию):
+ * Версия: 1.18. Актуальная ссылка (её и раздаёт расширение по умолчанию):
  * https://raw.githubusercontent.com/kamachkin/mash-assistant/refs/heads/main/mesh-skills.user.js
  */
 (() => {
   'use strict';
 
-  const VERSION = '1.17';
+  const VERSION = '1.18';
 
   /**
-   * Настройки от расширения: { count: boolean, assess: boolean }.
-   * Расширение кладёт их в data-атрибут, чтобы они доходили до этого файла
-   * при любом способе внедрения (страница, GitHub-копия, копия в расширении).
+   * Настройки от старого окна расширения: { count: boolean, assess: boolean }.
+   * Сейчас берутся только как начальные, пока на странице ничего не переключали.
    */
   const EXT = (() => {
     if (window.__meshSkillsExt && typeof window.__meshSkillsExt === 'object') {
@@ -65,6 +65,46 @@
       return null;
     }
   })();
+
+  // Настройки теперь живут на странице: расширение только приносит скрипт.
+  // Старые настройки из окна расширения (data-mesh-skills-cfg) берём как
+  // начальные, пока пользователь ничего не переключил на самой странице.
+  const SETTINGS_KEY = 'meshSkillsSettings';
+
+  function readSavedFeatures() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      const saved = raw ? JSON.parse(raw) : null;
+      return saved && typeof saved === 'object' ? saved : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  const FEATURES = (() => {
+    const saved = readSavedFeatures();
+    const ext = EXT || {};
+    const pick = (key) =>
+      saved && typeof saved[key] === 'boolean' ? saved[key] : ext[key] !== false;
+    return {
+      assess: pick('assess'),
+      count: pick('count'),
+      schedule: pick('schedule'),
+      paste: pick('paste'),
+    };
+  })();
+
+  /** Сохраняет переключатели в браузере страницы. */
+  function saveFeatures() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(FEATURES));
+    } catch (e) {}
+  }
+
+  /** Заполняется в setupExtension: включает/выключает функции и сохраняет выбор. */
+  let applyFeatureSettings = null;
+  /** Заполняется в mountLauncher: обновляет галочки в открытой панели. */
+  let refreshLauncherPanel = null;
 
   // Повторное внедрение (обновление из GitHub, смена настроек): гасим прошлый экземпляр,
   // иначе на странице останутся два наблюдателя и два обработчика сообщений.
@@ -796,21 +836,149 @@
 
   const COUNT_ATTR = 'data-mesh-count';
 
+  // Сколько оценок в каждой ячейке журнала: «ученик|урок|работа» → число.
+  // Нужно для «стопок»: МЭШ показывает в ячейке только последнюю оценку и
+  // значок стопки, а сколько их всего — знает только API.
+  const countMarks = new Map();
+  let countMarksAt = 0;
+  let countMarksLoading = false;
+  let countMarksWanted = false;
+  let countMarksTimer = null;
+  let countGroupKey = '';
+
+  /** id класса из адреса журнала: /journal/my/13278208 → 13278208. */
+  function countGroupId() {
+    const m = /\/journal\/[^/]+\/(\d+)/.exec(location.pathname);
+    return m ? m[1] : '';
+  }
+
+  /** Сбрасывает карту, если открыли другой журнал. */
+  function ensureCountGroup() {
+    const g = countGroupId();
+    if (g !== countGroupKey) {
+      countGroupKey = g;
+      countMarks.clear();
+      countMarksAt = 0;
+    }
+    return g;
+  }
+
+  /**
+   * Подтягивает все оценки класса. В отличие от DOM, здесь видно каждую
+   * оценку в стопке, поэтому столбец «Оценок» считает их все.
+   * Ошибки не критичны: ниже есть подсчёт по видимым ячейкам.
+   */
+  async function loadCountMarks() {
+    const group = ensureCountGroup();
+    if (!group) return;
+
+    if (countMarksLoading) {
+      countMarksWanted = true;
+      return;
+    }
+
+    const token = cookieValue('aupd_token');
+    if (!token) return;
+
+    countMarksLoading = true;
+    try {
+      const acc = new Map();
+      for (let page = 1; page <= 20; page++) {
+        const url =
+          location.origin +
+          '/api/ej/core/teacher/v1/marks?group_ids=' + encodeURIComponent(group) +
+          '&with_non_numeric_entries=true&per_page=300&page=' + page;
+        const res = await fetch(url, { credentials: 'include', headers: apiHeaders(false) });
+        if (!res.ok) throw new Error('marks: HTTP ' + res.status);
+        const list = await res.json();
+        if (!Array.isArray(list)) throw new Error('marks: неожиданный ответ');
+
+        for (const m of list) {
+          if (!m || m.deleted_by) continue;
+          const name = String(m.name == null ? '' : m.name);
+          if (!/^[1-5]$/.test(name)) continue; // «н», «нб», «б» — не оценки
+          const key =
+            m.student_profile_id + '|' + m.schedule_lesson_id + '|' + m.control_form_id;
+          acc.set(key, (acc.get(key) || 0) + 1);
+        }
+        if (list.length < 300) break;
+      }
+
+      // Пока ходили в API, могли перейти в другой журнал.
+      if (countGroupId() !== group) return;
+
+      countMarks.clear();
+      for (const [key, value] of acc) countMarks.set(key, value);
+      countMarksAt = Date.now();
+      applyCountColumn();
+    } catch (e) {
+      // нет сети/сессии — считаем по DOM, как раньше
+    } finally {
+      countMarksLoading = false;
+      if (countMarksWanted) {
+        countMarksWanted = false;
+        scheduleCountMarks(600);
+      }
+    }
+  }
+
+  /** Обновляет карту оценок после правок таблицы, но не чаще раза в ~0,9 с. */
+  function scheduleCountMarks(delay) {
+    if (countMarksTimer) clearTimeout(countMarksTimer);
+    countMarksTimer = setTimeout(() => {
+      countMarksTimer = null;
+      loadCountMarks();
+    }, delay || 900);
+  }
+
+  /** Ученик из строки журнала. */
+  function countStudentId(row) {
+    const info = row.querySelector('[data-test-component^="studentCellInfoComments-"]');
+    const dm = info && /-(\d+)$/.exec(info.getAttribute('data-test-component') || '');
+    if (dm) return dm[1];
+    const mc = row.querySelector('[data-test-component^="markCell-"]');
+    const mm = mc && /^markCell-(\d+)_/.exec(mc.getAttribute('data-test-component') || '');
+    return mm ? mm[1] : '';
+  }
+
+  /** В ячейке несколько оценок: МЭШ рисует рядом значок стопки. */
+  function isStackedMark(el) {
+    return !!el.querySelector('svg');
+  }
+
   /**
    * Сколько оценок у ученика в открытой таблице.
-   * «н» и «нб» — отсутствие/болезнь, это не оценка и в счёт не идёт.
-   * Ячейки средних (_average) и итога (_finalResult) тоже не считаем.
+   * Если для ячейки есть данные API — берём точное число (включая стопки).
+   * Иначе считаем по видимому тексту: «н» и «нб» — отсутствие/болезнь,
+   * это не оценка; средние (_average) и итог (_finalResult) не считаем.
    */
   function markCount(row) {
+    const student = countStudentId(row);
     let n = 0;
+
     for (const el of row.querySelectorAll('[data-test-component^="markCell-"]')) {
       const dc = el.getAttribute('data-test-component') || '';
       if (/_average$/.test(dc) || /_finalResult$/.test(dc)) continue;
+
+      // markCell-<ученик>_<урок>_<работа>; у пустых колонок работа = 0.
+      const pm = /^markCell-(\d+)_(\d+)_(\d+)$/.exec(dc);
+      if (pm && pm[3] !== '0') {
+        const key = student + '|' + pm[2] + '|' + pm[3];
+        if (countMarks.has(key)) {
+          n += countMarks.get(key);
+          continue;
+        }
+      }
+
       const txt = (el.textContent || '').replace(/\s+/g, '');
       if (!txt || /^н/i.test(txt)) continue;
       const digits = txt.match(/[1-5]/g);
-      if (digits) n += digits.length;
+      n += digits ? digits.length : 0;
+
+      // Без API стопку видно только по значку: минимум две оценки.
+      if (isStackedMark(el) && !(digits && digits.length > 1)) n += 1;
     }
+
     return n;
   }
 
@@ -822,6 +990,7 @@
 
   /** Дорисовывает в открытую таблицу столбец «Оценок» и обновляет числа. */
   function applyCountColumn() {
+    ensureCountGroup();
     const table = journalTable();
     if (!table || !table.tHead || !table.tBodies.length) return;
 
@@ -836,7 +1005,7 @@
       th.setAttribute(COUNT_ATTR, 'head');
       th.rowSpan = table.tHead.rows.length;
       th.textContent = 'Оценок';
-      th.title = 'Сколько оценок у ученика в этом журнале';
+      th.title = 'Сколько оценок у ученика в этом журнале; несколько оценок в одной ячейке считаются все';
       th.style.cssText =
         'padding:4px 8px;font-size:12px;font-weight:600;color:#475569;text-align:center;' +
         'white-space:nowrap;background:#f8fafc;border-left:2px solid #64748b;border-bottom:1px solid #eaebf0;';
@@ -848,7 +1017,7 @@
       if (!cell) {
         cell = document.createElement('td');
         cell.setAttribute(COUNT_ATTR, 'marks');
-        cell.title = 'Сколько оценок у ученика в этом журнале';
+        cell.title = 'Сколько оценок у ученика в этом журнале; несколько оценок в одной ячейке считаются все';
         cell.style.cssText =
           'padding:4px 8px;text-align:center;font-weight:700;font-size:13px;color:#1f6feb;' +
           'background:#f8fafc;border-left:2px solid #64748b;border-bottom:1px solid #eaebf0;';
@@ -871,7 +1040,16 @@
       } catch (e) {
         // таблица перерисовалась прямо во время обхода — дожнёмся следующей мутации
       }
+      // В таблице могли появиться/измениться оценки — обновим карту из API.
+      scheduleCountMarks();
     }, 350);
+  }
+
+  /** Наши собственные ячейки столбца «Оценок» — их правки наблюдатель игнорирует. */
+  function isCountNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.matches && node.matches('[' + COUNT_ATTR + ']')) return true;
+    return !!(node.closest && node.closest('[' + COUNT_ATTR + ']'));
   }
 
   /** Убирает столбец «Оценок» из таблицы (функция выключена в расширении). */
@@ -882,11 +1060,15 @@
   /** Включает столбец «Оценок»: рисует и следит за перерисовками таблицы. */
   function enableColumn() {
     applyCountColumn();
+    loadCountMarks();
     if (countObserver) return;
     countObserver = new MutationObserver((list) => {
       const relevant = list.some((m) => {
         const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
         if (el && el.closest && el.closest('[' + COUNT_ATTR + ']')) return false; // наши же правки
+        // Вставка/удаление только наших ячеек — тоже не повод пересчитывать.
+        const touched = [...(m.addedNodes || []), ...(m.removedNodes || [])];
+        if (touched.length && touched.every(isCountNode)) return false;
         if (el && el.closest && el.closest('table')) return true;
         for (const n of m.addedNodes || []) {
           if (n.nodeType === 1 && (n.tagName === 'TABLE' || (n.querySelector && n.querySelector('table')))) return true;
@@ -908,6 +1090,13 @@
       clearTimeout(countTimer);
       countTimer = null;
     }
+    if (countMarksTimer) {
+      clearTimeout(countMarksTimer);
+      countMarksTimer = null;
+    }
+    countMarks.clear();
+    countMarksAt = 0;
+    countGroupKey = '';
     removeCountColumn();
   }
 
@@ -1552,7 +1741,7 @@
     return true;
   }
 
-  const assessAllowed = () => !EXT || EXT.assess !== false;
+  const assessAllowed = () => FEATURES.assess !== false;
 
   /** Оценка: если открыт не журнал — сначала переходим в журнал. */
   async function ensureJournalThenRun() {
@@ -3146,186 +3335,223 @@
 
   // ---- кнопки на странице ----------------------------------------------------
 
-  const LAUNCHER_COLLAPSED_KEY = 'meshSkillsLauncherCollapsed';
-
   /**
-   * Кнопки в правом нижнем углу: запуск оценки и «Не задано» на период.
-   * Работают и как запасной путь, если окно расширения открывать неудобно.
-   * Сворачиваются в маленький значок «МЭШ», чтобы не закрывать интерфейс.
+   * В правом нижнем углу — маленькая кнопка «МЭШ». Свёрнутая, она занимает
+   * минимум места; по клику открывает компактную панель с двумя действиями
+   * и переключателями функций. Настройки хранятся в localStorage страницы,
+   * поэтому расширению не нужно ничего передавать в скрипт.
    */
   function mountLauncher() {
-    if (document.querySelector('[data-mesh-skills-launcher]')) return;
+    // Скрипт мог обновиться прямо на открытой странице: убираем кнопку
+    // предыдущей версии, чтобы панель всегда была новой.
+    document.querySelectorAll('[data-mesh-skills-launcher]').forEach((n) => n.remove());
 
     const host = document.createElement('div');
     host.setAttribute('data-mesh-skills-launcher', '1');
-    host.style.cssText =
-      'position:fixed;right:16px;bottom:16px;z-index:2147483646;display:flex;flex-direction:column;gap:8px;align-items:flex-end;';
+    host.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483646;';
     const root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
 
     const style = document.createElement('style');
     style.textContent =
-      '.actions{display:flex;flex-direction:column;gap:8px;align-items:flex-end;}' +
-      '.b{display:flex;align-items:center;gap:8px;padding:11px 16px;border:0;border-radius:999px;' +
-      'background:#1f6feb;color:#fff;font:600 13px/1 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;' +
-      'box-shadow:0 8px 24px rgba(15,23,42,.28);cursor:pointer;transition:background .15s,transform .15s;}' +
-      '.b:hover{background:#1a5fd0;}' +
-      '.b:active{transform:translateY(1px);}' +
-      '.b[disabled]{opacity:.55;cursor:default;transform:none;}' +
-      '.b.secondary{background:#fff;color:#0f172a;border:1px solid #cbd5e1;box-shadow:0 8px 24px rgba(15,23,42,.18);}' +
-      '.b.secondary:hover{background:#f8fafc;border-color:#94a3b8;}' +
-      '.t{height:28px;min-width:28px;padding:0 9px;border-radius:999px;border:1px solid #cbd5e1;' +
-      'background:rgba(255,255,255,.94);color:#475569;font:600 11px/1 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;' +
-      'box-shadow:0 4px 14px rgba(15,23,42,.18);cursor:pointer;display:flex;align-items:center;justify-content:center;}' +
-      '.t:hover{background:#fff;border-color:#94a3b8;color:#0f172a;}' +
-      '.v{font:600 10px/1 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#475569;' +
-      'background:rgba(255,255,255,.92);border:1px solid #e2e8f0;border-radius:999px;padding:3px 8px;' +
-      'box-shadow:0 2px 8px rgba(15,23,42,.12);user-select:none;}';
+      ':host{all:initial;}' +
+      '*{box-sizing:border-box;}' +
+      '.wrap{position:relative;font:12px/1.4 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;}' +
+      '.pill{display:flex;align-items:center;justify-content:center;height:28px;min-width:46px;padding:0 10px;' +
+      'border-radius:999px;border:1px solid #cbd5e1;background:rgba(255,255,255,.96);color:#334155;' +
+      'font:700 11px/1 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;box-shadow:0 4px 14px rgba(15,23,42,.18);' +
+      'cursor:pointer;transition:background .15s,border-color .15s,color .15s;}' +
+      '.pill:hover,.wrap.open .pill{background:#fff;border-color:#94a3b8;color:#0f172a;}' +
+      '.panel{display:none;position:absolute;right:0;bottom:34px;width:228px;padding:7px;background:#fff;' +
+      'border:1px solid #e2e8f0;border-radius:12px;box-shadow:0 12px 32px rgba(15,23,42,.24);}' +
+      '.wrap.open .panel{display:block;}' +
+      '.btn{display:block;width:100%;margin:0 0 4px;padding:7px 9px;border-radius:8px;border:1px solid #e2e8f0;' +
+      'background:#f8fafc;color:#0f172a;font:600 12px/1.2 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;' +
+      'text-align:left;cursor:pointer;white-space:nowrap;}' +
+      '.btn:hover{background:#f1f5f9;border-color:#cbd5e1;}' +
+      '.btn.primary{background:#1f6feb;border-color:#1f6feb;color:#fff;}' +
+      '.btn.primary:hover{background:#1a5fd0;}' +
+      '.btn:disabled{opacity:.45;cursor:default;}' +
+      '.btn:last-of-type{margin-bottom:0;}' +
+      '.sep{height:1px;background:#eef2f7;margin:6px 2px;}' +
+      '.opt{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:6px;' +
+      'color:#334155;cursor:pointer;font-size:11.5px;line-height:1.25;}' +
+      '.opt:hover{background:#f8fafc;}' +
+      '.opt input{width:14px;height:14px;margin:0;accent-color:#1f6feb;cursor:pointer;flex:none;}' +
+      '.ver{margin:5px 6px 1px;font-size:10px;color:#94a3b8;text-align:right;user-select:none;}';
     root.appendChild(style);
 
-    const actions = document.createElement('div');
-    actions.className = 'actions';
-    root.appendChild(actions);
+    const wrap = document.createElement('div');
+    wrap.className = 'wrap';
+    root.appendChild(wrap);
 
-    let collapsed = false;
-    try {
-      collapsed = localStorage.getItem(LAUNCHER_COLLAPSED_KEY) === '1';
-    } catch (e) {}
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    wrap.appendChild(panel);
 
-    const toggle = document.createElement('button');
-    toggle.type = 'button';
-    toggle.className = 't';
-    root.insertBefore(toggle, actions);
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'pill';
+    pill.textContent = 'МЭШ';
+    pill.title = 'Помощник МЭШ: действия и настройки';
+    pill.setAttribute('aria-label', pill.title);
+    wrap.appendChild(pill);
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'b';
-    btn.title = 'Оценка учебных умений · версия ' + VERSION;
-    btn.appendChild(el('span', 'width:18px;height:18px;border-radius:50%;background:rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;font-size:11px;', '✓'));
-    btn.appendChild(el('span', '', 'Оценка учебных умений'));
-    actions.appendChild(btn);
+    const btnAssess = document.createElement('button');
+    btnAssess.type = 'button';
+    btnAssess.className = 'btn primary';
+    btnAssess.textContent = 'Оценка учебных умений';
+    panel.appendChild(btnAssess);
 
-    // Без домашки на период — по датам, независимо от открытой страницы.
-    const btn2 = document.createElement('button');
-    btn2.type = 'button';
-    btn2.className = 'b secondary';
-    btn2.title = 'Отметить «Без домашнего задания» на выбранные даты · версия ' + VERSION;
-    btn2.appendChild(el('span', '', '«Не задано» на период'));
-    actions.appendChild(btn2);
-    btn2.addEventListener('click', () => ensureScheduleThenNoHomework());
+    const btnNoHw = document.createElement('button');
+    btnNoHw.type = 'button';
+    btnNoHw.className = 'btn';
+    btnNoHw.textContent = '«Не задано» на период';
+    btnNoHw.title = 'Отметить «Без домашнего задания» на выбранные даты';
+    panel.appendChild(btnNoHw);
 
-    // Версия скрипта на виду: сразу понятно, что загрузилось с GitHub.
-    const verLabel = el('div', '', 'v' + VERSION);
-    verLabel.className = 'v';
-    verLabel.title = 'Помощник МЭШ: скрипт v' + VERSION + ' (GitHub → кэш → встроенная копия)';
-    actions.appendChild(verLabel);
+    panel.appendChild(el('div', '', '')).className = 'sep';
 
-    const renderLauncher = () => {
-      actions.style.display = collapsed ? 'none' : 'flex';
-      toggle.textContent = collapsed ? 'МЭШ' : '×';
-      toggle.title = collapsed ? 'Показать кнопки Помощника МЭШ' : 'Свернуть кнопки Помощника МЭШ';
-      toggle.setAttribute('aria-label', toggle.title);
+    /** Строка с галочкой: подпись + переключатель. */
+    const addOption = (text, key) => {
+      const label = document.createElement('label');
+      label.className = 'opt';
+      const span = document.createElement('span');
+      span.textContent = text;
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = FEATURES[key] !== false;
+      input.addEventListener('change', () => {
+        if (applyFeatureSettings) applyFeatureSettings({ [key]: input.checked }, true);
+      });
+      label.appendChild(span);
+      label.appendChild(input);
+      panel.appendChild(label);
+      return input;
     };
 
-    toggle.addEventListener('click', () => {
-      collapsed = !collapsed;
-      try {
-        localStorage.setItem(LAUNCHER_COLLAPSED_KEY, collapsed ? '1' : '0');
-      } catch (e) {}
-      renderLauncher();
-    });
+    const optAssess = addOption('Оценка учебных умений', 'assess');
+    const optCount = addOption('Столбец оценок', 'count');
+    const optPaste = addOption('Вставка оценок по дате', 'paste');
+    const optSchedule = addOption('Домашка в расписании', 'schedule');
 
-    renderLauncher();
-    document.body.appendChild(host);
+    const ver = el('div', '', 'v' + VERSION);
+    ver.className = 'ver';
+    ver.title = 'Помощник МЭШ: скрипт v' + VERSION;
+    panel.appendChild(ver);
+
+    let open = false;
+    const onDocPointer = (e) => {
+      if (!e.composedPath || !e.composedPath().includes(host)) setOpen(false);
+    };
+
+    const render = () => {
+      wrap.classList.toggle('open', open);
+      btnAssess.disabled = FEATURES.assess === false;
+      btnAssess.title = FEATURES.assess === false ? 'Оценка выключена в настройках' : '';
+      optAssess.checked = FEATURES.assess !== false;
+      optCount.checked = FEATURES.count !== false;
+      optPaste.checked = FEATURES.paste !== false;
+      optSchedule.checked = FEATURES.schedule !== false;
+    };
+
+    const setOpen = (value) => {
+      open = !!value;
+      render();
+      if (open) document.addEventListener('pointerdown', onDocPointer, true);
+      else document.removeEventListener('pointerdown', onDocPointer, true);
+    };
+
+    refreshLauncherPanel = render;
+    pill.addEventListener('click', () => setOpen(!open));
 
     let busy = false;
-    btn.addEventListener('click', async () => {
-      if (busy || window.__meshSkillsRunning) return;
+    btnAssess.addEventListener('click', async () => {
+      if (busy || window.__meshSkillsRunning || FEATURES.assess === false) return;
+      setOpen(false);
       busy = true;
-      btn.disabled = true;
+      btnAssess.disabled = true;
       try {
         await ensureJournalThenRun();
       } finally {
         busy = false;
-        btn.disabled = false;
+        render();
       }
     });
+
+    btnNoHw.addEventListener('click', () => {
+      setOpen(false);
+      ensureScheduleThenNoHomework();
+    });
+
+    render();
+    document.body.appendChild(host);
   }
 
-  // ---- режим расширения --------------------------------------------------------
+  // ---- запуск на странице ------------------------------------------------------
 
   /**
-   * «Помощник МЭШ»: расширение включает и выключает функции своим окном.
-   * Связь — через window.postMessage({ __meshSkills: 'ctl', ... }).
+   * «Помощник МЭШ» работает сам: расширение только приносит скрипт и обновляет
+   * его. Всё остальное — на странице: маленькая кнопка «МЭШ» раскрывает панель
+   * с действиями и переключателями. Настройки хранятся в localStorage сайта,
+   * поэтому расширению не нужно ничего передавать в скрипт.
    */
-  function setupExtension(ext) {
+  function setupExtension() {
     document.documentElement.setAttribute('data-mesh-skills-ext', '1');
 
-    const state = {
-      count: ext.count !== false,
-      assess: ext.assess !== false,
-      schedule: ext.schedule !== false,
-      launcher: ext.launcher !== false,
-      paste: ext.paste !== false,
-    };
+    // Первый запуск: фиксируем начальные настройки, чтобы дальше менять только их.
+    if (!readSavedFeatures()) saveFeatures();
 
-    /** Показывает или полностью убирает кнопки в углу страницы. */
-    const setLauncher = (on) => {
-      state.launcher = on;
-      if (on) {
-        mountLauncher();
-      } else {
-        const host = document.querySelector('[data-mesh-skills-launcher]');
-        if (host) host.remove();
+    /** Включает/выключает функции по изменениям из панели и сохраняет выбор. */
+    applyFeatureSettings = (changes, save) => {
+      if (changes && typeof changes === 'object') {
+        for (const key of Object.keys(FEATURES)) {
+          if (typeof changes[key] !== 'boolean' || changes[key] === FEATURES[key]) continue;
+          FEATURES[key] = changes[key];
+
+          if (key === 'count') {
+            if (FEATURES.count) enableColumn();
+            else disableColumn();
+          } else if (key === 'schedule') {
+            if (FEATURES.schedule) enableSchedule();
+            else disableSchedule();
+          } else if (key === 'paste') {
+            if (FEATURES.paste) enablePaste();
+            else disablePaste();
+          }
+        }
       }
+      if (save) saveFeatures();
+      if (refreshLauncherPanel) refreshLauncherPanel();
     };
 
+    // Совместимость со старым окном расширения: оно могло присылать команды.
     const onMessage = (e) => {
       if (e.source !== window || !e.data || e.data.__meshSkills !== 'ctl') return;
       const m = e.data;
 
-      if (typeof m.count === 'boolean' && m.count !== state.count) {
-        state.count = m.count;
-        if (m.count) enableColumn();
-        else disableColumn();
+      const changes = {};
+      for (const key of ['count', 'assess', 'schedule', 'paste']) {
+        if (typeof m[key] === 'boolean') changes[key] = m[key];
       }
-
-      if (typeof m.assess === 'boolean') {
-        state.assess = m.assess;
-        if (EXT) EXT.assess = m.assess;
-      }
-
-      if (typeof m.schedule === 'boolean' && m.schedule !== state.schedule) {
-        state.schedule = m.schedule;
-        if (m.schedule) enableSchedule();
-        else disableSchedule();
-      }
-
-      if (typeof m.launcher === 'boolean' && m.launcher !== state.launcher) setLauncher(m.launcher);
-
-      if (typeof m.paste === 'boolean' && m.paste !== state.paste) {
-        state.paste = m.paste;
-        if (m.paste) enablePaste();
-        else disablePaste();
-      }
+      if (Object.keys(changes).length) applyFeatureSettings(changes, true);
 
       if (m.noHomework) ensureScheduleThenNoHomework();
-
       if (m.run) ensureJournalThenRun();
     };
 
     window.addEventListener('message', onMessage);
 
-    if (state.count) enableColumn();
+    if (FEATURES.count) enableColumn();
     else disableColumn();
 
-    if (state.schedule) enableSchedule();
+    if (FEATURES.schedule) enableSchedule();
     else disableSchedule();
 
-    if (state.paste) enablePaste();
+    if (FEATURES.paste) enablePaste();
     else disablePaste();
 
-    // Те же кнопки — и на странице: в окне расширения их видно не всегда.
-    if (state.launcher) mountLauncher();
+    // Кнопка «МЭШ» есть всегда: это единственное место с настройками.
+    mountLauncher();
 
     window.__meshSkillsCleanup = () => {
       window.removeEventListener('message', onMessage);
@@ -3340,8 +3566,6 @@
     };
   }
 
-  // Настройки приходят от расширения в data-атрибуте. Если их нет (ручное
-  // внедрение для отладки) — включаем всё.
-  setupExtension(EXT || { count: true, assess: true, schedule: true });
+  setupExtension();
   watchNavigation();
 })();
