@@ -41,13 +41,13 @@
  * `node build.js`, чтобы обновить встроенную копию в папке extension/,
  * или залейте файл на GitHub и нажмите «Проверить обновление» в окне расширения.
  *
- * Версия: 1.18. Актуальная ссылка (её и раздаёт расширение по умолчанию):
+ * Версия: 1.19. Актуальная ссылка (её и раздаёт расширение по умолчанию):
  * https://raw.githubusercontent.com/kamachkin/mash-assistant/refs/heads/main/mesh-skills.user.js
  */
 (() => {
   'use strict';
 
-  const VERSION = '1.18';
+  const VERSION = '1.19';
 
   /**
    * Настройки от старого окна расширения: { count: boolean, assess: boolean }.
@@ -118,6 +118,41 @@
   console.info(
     '«Помощник МЭШ» v' + VERSION + ' · ' + (location.origin + location.pathname)
   );
+
+  // МЭШ перешёл с data-test-component на data-test-id. Чтобы старые селекторы
+  // продолжали работать (журнал, расписание, окно отметки), копируем значение
+  // в привычный атрибут. Копия живёт только в DOM этой страницы.
+  const TEST_ATTR = 'data-test-component';
+  const TEST_ATTR_FROM = 'data-test-id';
+
+  const adoptTestId = (node) => {
+    if (!node || node.nodeType !== 1 || node.hasAttribute(TEST_ATTR)) return;
+    const value = node.getAttribute(TEST_ATTR_FROM);
+    if (value != null) node.setAttribute(TEST_ATTR, value);
+  };
+
+  const adoptTestIds = (root) => {
+    if (!root) return;
+    adoptTestId(root);
+    if (root.querySelectorAll) {
+      root.querySelectorAll('[' + TEST_ATTR_FROM + ']').forEach(adoptTestId);
+    }
+  };
+
+  adoptTestIds(document.documentElement);
+
+  const testIdObserver = new MutationObserver((list) => {
+    for (const m of list) {
+      if (m.type === 'attributes') adoptTestId(m.target);
+      else for (const n of m.addedNodes) adoptTestIds(n);
+    }
+  });
+  testIdObserver.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: [TEST_ATTR_FROM],
+  });
 
   const ANSWERS = ['Почти никогда', 'Редко', 'Часто', 'Почти всегда', 'Затрудняюсь ответить'];
   const DEFAULTS = {
@@ -3556,6 +3591,7 @@
     window.__meshSkillsCleanup = () => {
       window.removeEventListener('message', onMessage);
       if (window.__meshSkillsNavTimer) clearInterval(window.__meshSkillsNavTimer);
+      testIdObserver.disconnect();
       disableColumn();
       disableSchedule();
       disablePaste();
